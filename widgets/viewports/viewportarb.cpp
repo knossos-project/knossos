@@ -51,7 +51,12 @@ void ViewportArb::paintGL() {
 }
 
 void ViewportArb::updateOverlayTexture() {
-    if (!Segmentation::singleton().enabled || !resliceNecessary[Segmentation::singleton().layerId]) {
+    const auto segLayerId = Segmentation::singleton().layerId;
+    if (!Segmentation::singleton().enabled || !Dataset::datasets[segLayerId].renderSettings.visible) {
+        return;// don’t create and reslice a texture nobody is going to render
+    }
+    ensureTexture(segLayerId);// sets resliceNecessary for a new texture
+    if (!textures[segLayerId].texHandle.isCreated() || !resliceNecessary[segLayerId]) {
         return;
     }
     resliceNecessary[Segmentation::singleton().layerId] = false;
