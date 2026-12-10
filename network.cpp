@@ -10,6 +10,8 @@
 #include <QJsonValue>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QSet>
+#include <QTimer>
 #include <QUrl>
 #include <QVariant>
 #include <QtCore/qglobal.h>
@@ -153,6 +155,67 @@ QPair<bool, QByteArray> Network::refresh(const QUrl& url) {
                       QApplication::applicationName() + "/" + KREVISION);
     auto& reply = *manager.get(request);
     return blockDownloadExtractData(reply, &manager);
+}
+
+static constexpr qint64 responseCacheTtlMs = 5 * 60 * 1000;
+static constexpr int prefetchTimeoutMs = 60 * 1000;
+
+QPair<bool, QByteArray> Network::cachedResponse(const QUrl& url) {
+    if (const auto it = responseCache.find(url); it != responseCache.end()) {
+        if (!it->expiry.hasExpired()) {
+            return {true, it->data};
+        }
+        responseCache.erase(it);
+    }
+    return {false, {}};
+}
+
+QPair<bool, QByteArray> Network::refreshCached(const QUrl& url) {
+    if (const auto cached = cachedResponse(url); cached.first) {
+        return cached;
+    }
+    const auto download = refresh(url);
+    if (download.first) {
+        responseCache.insert(url, {download.second, QDeadlineTimer{responseCacheTtlMs}});
+    }
+    return download;
+}
+
+void Network::prefetch(const QList<QUrl>& urls) {
+    QEventLoop pause;
+    int pending{0};
+    std::vector<QNetworkReply*> replies;
+    QSet<QUrl> requested;
+    for (const auto& url : urls) {
+        if (requested.contains(url) || cachedResponse(url).first) {
+            continue;
+        }
+        requested.insert(url);
+        QNetworkRequest request(url);
+        request.setHeader(QNetworkRequest::UserAgentHeader,
+                          QApplication::applicationName() + "/" + KREVISION);
+        auto* reply = manager.get(request);
+        replies.emplace_back(reply);
+        ++pending;
+        QObject::connect(reply, &QNetworkReply::finished, &pause, [this, reply, url, &pending, &pause] {
+            if (reply->error() == QNetworkReply::NoError) {
+                responseCache.insert(url, {reply->readAll(), QDeadlineTimer{responseCacheTtlMs}});
+            } // failures are not cached, callers fall back to a regular, sequential refresh
+            if (--pending == 0) {
+                pause.quit();
+            }
+        });
+    }
+    if (pending > 0) {
+        QTimer::singleShot(prefetchTimeoutMs, &pause, &QEventLoop::quit);
+        state->viewer->suspend([&pause]() { return pause.exec(); });
+    }
+    for (auto* reply : replies) {
+        if (!reply->isFinished()) {
+            reply->abort();
+        }
+        reply->deleteLater();
+    }
 }
 
 QPair<bool, QByteArray> Network::login(const QUrl& url, const QString& username,

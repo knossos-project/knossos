@@ -368,6 +368,52 @@ Dataset::list_t Dataset::parseToml(const QUrl & configUrl, QString configData) {
     auto config = toml_parse({std::cbegin(data), std::cend(data)}, configUrl.toString().toStdString());
     Dataset::list_t infos;
     bool failfast{false};
+    const auto authUrlFor = [](const QUrl & layerUrl) {
+        QString requested_path = layerUrl.path();
+        if (requested_path.endsWith("/info")) {
+            requested_path.chop(5);
+        }
+        QUrl authurl;
+        authurl.setScheme(layerUrl.scheme());
+        authurl.setHost(layerUrl.host());
+        authurl.setPath("/auth");
+        authurl.setQuery(QString{"path=%1"}.arg(requested_path));
+        authurl.setUserInfo(layerUrl.userInfo());
+        return authurl;
+    };
+    const auto tokenFrom = [](const QByteArray & authResponse) {
+        return QJsonDocument::fromJson(authResponse)["token_string"].toString();
+    };
+    {// fetch the tokens and then the info files of all remote layers concurrently, the loop below is then served from the cache
+        QList<QUrl> authUrls, infoUrls;
+        for (const auto & vit : toml::find(config, "Layer").as_array()) {
+            const QUrl layerUrl{QString::fromStdString(toml::find_or(vit, "URL", std::string{}))};
+            if (layerUrl.scheme() == "https") {
+                authUrls.push_back(authUrlFor(layerUrl));
+            }
+        }
+        Network::singleton().prefetch(authUrls);
+        for (const auto & vit : toml::find(config, "Layer").as_array()) {
+            const auto url = QString::fromStdString(toml::find_or(vit, "URL", std::string{}));
+            QUrl layerUrl{url};
+            const bool precomputed = url.endsWith("info") || toml::find_or(vit, "ServerFormat", "") == std::string{"precomputed"};
+            if (!precomputed || (layerUrl.scheme() != "https" && layerUrl.scheme() != "http")) {
+                continue;
+            }
+            if (layerUrl.scheme() == "https") {
+                const auto auth = Network::singleton().cachedResponse(authUrlFor(layerUrl));
+                if (!auth.first) {
+                    continue;
+                }
+                layerUrl.setQuery(tokenFrom(auth.second));
+            }
+            if (!url.endsWith("info")) {
+                layerUrl.setPath(layerUrl.path() + "/info");
+            }
+            infoUrls.push_back(layerUrl);
+        }
+        Network::singleton().prefetch(infoUrls);
+    }
     for (const auto & vit : toml::find(config, "Layer").as_array()) {
         Dataset info;
         const auto & value = toml::find_or(vit, "ServerFormat", "");
@@ -375,24 +421,14 @@ Dataset::list_t Dataset::parseToml(const QUrl & configUrl, QString configData) {
         auto url = QString::fromStdString(toml::find_or(vit, "URL", std::string{}));
         info.url = url;
         if (info.url.scheme() == "https" && !failfast) {
-            QString requested_path = QUrl{info.url}.path();
-            if (requested_path.endsWith("/info")) {
-                requested_path.chop(5);
-            }
-            QUrl authurl;
-            authurl.setScheme(info.url.scheme());
-            authurl.setHost(info.url.host());
-            authurl.setPath("/auth");
-            authurl.setQuery(QString{"path=%1"}.arg(requested_path));
-            authurl.setUserInfo(info.url.userInfo());
-            qDebug() << "cdn auth" << authurl << authurl.isValid();
-            const auto download = Network::singleton().refresh(authurl);
+            const auto authurl = authUrlFor(info.url);
+            const auto download = Network::singleton().refreshCached(authurl);
             if (download.first) {
-                info.url.setQuery(QJsonDocument::fromJson(download.second)["token_string"].toString());
+                info.url.setQuery(tokenFrom(download.second));
             } else {
+                qDebug() << "cdn auth failed" << authurl.host() << authurl.path() << authurl.query();
                 failfast = true;
             }
-            qDebug() << download.first << download.second;
         }
 
         boost::container::small_vector<floatCoordinate, 4> tomlScales;
@@ -448,7 +484,7 @@ Dataset::list_t Dataset::parseToml(const QUrl & configUrl, QString configData) {
                 current_path.chop(configUrl.fileName().length());
                 info.url = "file://" + current_path + "/info";
             }
-            const auto download = Network::singleton().refresh(info.url);
+            const auto download = info.url.isLocalFile() ? Network::singleton().refresh(info.url) : Network::singleton().refreshCached(info.url);
             if (download.first) {
                 info.boundary = {};
                 info.cubeShape = {};
