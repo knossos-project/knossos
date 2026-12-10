@@ -30,6 +30,7 @@
 
 #include <QAbstractListModel>
 #include <QCheckBox>
+#include <QDeadlineTimer>
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
@@ -175,6 +176,13 @@ class DatasetLoadWidget : public DialogVisibilityNotify {
     void datasetCellChanged(const QModelIndex &topLeft, const QModelIndex &, const QVector<int> &);
     Dataset::list_t infos;
     void updateDatasetInfo(const QUrl &url, const QString &info);
+    struct {// result of the last parse, adding or selecting an entry requests the same info several times
+        QUrl url;
+        QString info;
+        bool overlay{false};
+        Dataset::list_t datasets;
+        QDeadlineTimer expiry;
+    } lastParse;
     void updateDatasetInfo(const Dataset::list_t & datas);
 protected:
     virtual void dragEnterEvent(QDragEnterEvent * e) override;
