@@ -125,10 +125,12 @@ void TextureLayer::createBogusCube(const Coordinate & cpucubeshape, const Coordi
     std::vector<char> data;
     data.resize(cpucubeshape.z * cpucubeshape.y * cpucubeshape.x * sizeof(elem_type));
     std::fill(std::begin(data), std::end(data), 0);
-    bogusCube.reset(new cube_type(gpucubeshape));
+    // the gpu cube shape can exceed the cpu cube shape (e.g. compressed_segmentation_block_size deeper than a 2D chunk) → clamp
+    const Coordinate shape{std::min(cpucubeshape.x, gpucubeshape.x), std::min(cpucubeshape.y, gpucubeshape.y), std::min(cpucubeshape.z, gpucubeshape.z)};
+    bogusCube.reset(new cube_type(shape));
     boost::multi_array_ref<elem_type, 3> cube(reinterpret_cast<elem_type*>(data.data()), boost::extents[cpucubeshape.z][cpucubeshape.y][cpucubeshape.x]);
     using range = boost::multi_array_types::index_range;
-    static_cast<cube_type*>(bogusCube.get())->generate(cube[boost::indices[range(0,gpucubeshape.z)][range(0,gpucubeshape.y)][range(0,gpucubeshape.x)]]);
+    static_cast<cube_type*>(bogusCube.get())->generate(cube[boost::indices[range(0,shape.z)][range(0,shape.y)][range(0,shape.x)]]);
 }
 
 void TextureLayer::createBogusCube(const Coordinate & cpucubeshape, const Coordinate & gpucubeshape) {
