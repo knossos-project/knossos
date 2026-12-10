@@ -1712,6 +1712,7 @@ void ViewportOrtho::renderArbitrarySlicePane(const RenderOptions & options, floa
         const auto layerId = state->viewerState->layerOrder[i];
         const auto & layerSettings = Dataset::datasets[layerId].renderSettings;
         if (layerSettings.visible && (!Dataset::datasets[layerId].isOverlay() || options.drawOverlay)) {
+            ensureTexture(layerId);
             state->viewer->vpGenerateTexture(*this, layerId);// update texture before use
             // raw slice image
             glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);

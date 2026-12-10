@@ -530,7 +530,6 @@ void Viewer::ocSliceExtract(std::uint64_t * datacube, Coordinate cubePosInAbsPx,
 void Viewer::vpGenerateTexture(ViewportOrtho & vp, const std::size_t layerId) {
     // Load the texture for a viewport by going through all relevant datacubes and copying slices
     // from those cubes into the texture.
-    vp.textures[layerId].texData.resize(4 * std::pow(vp.textures[layerId].size, 2));
     if (vp.viewportType == VIEWPORT_ARBITRARY) {
         vpGenerateTexture(static_cast<ViewportArb&>(vp), layerId);
         return;
@@ -1313,20 +1312,29 @@ void Viewer::resizeTexEdgeLength(const int cubeEdge, const int superCubeEdge, co
         newTexEdgeLength *= 2;
     }
     if (newTexEdgeLength != state->viewerState->texEdgeLength || layerCount != viewportXY->textures.size()) {
-        qDebug() << QString("cubeEdge = %1 px, sCubeEdge = %2, newTex = %3× %4 tx (%5× %6 tx), size = %7 MiB")
+        const auto visibleCount = std::count_if(std::begin(Dataset::datasets), std::end(Dataset::datasets), [](const auto & dataset){
+            return dataset.renderSettings.visible;
+        });
+        qDebug() << QString("cubeEdge = %1 px, sCubeEdge = %2, newTex = %3× %4 tx (%5× %6 tx), %7 visible, size = %8 MiB")
                     .arg(cubeEdge).arg(superCubeEdge).arg(layerCount).arg(newTexEdgeLength).arg(viewportXY->textures.size()).arg(state->viewerState->texEdgeLength)
-                    .arg(layerCount * newTexEdgeLength * newTexEdgeLength *4./*RGBA*/*2/*cpu+gpu*/*3/*vps*//(1<<20)).toStdString().c_str();
+                    .arg(visibleCount).arg(visibleCount * newTexEdgeLength * newTexEdgeLength *4./*RGBA*/*2/*cpu+gpu*/*3/*vps*//(1<<20)).toStdString().c_str();
         viewerState.texEdgeLength = newTexEdgeLength;
         if (layerCount > 0) {
-            QElapsedTimer t;
-            t.start();
             window->forEachOrthoVPDo([layerCount](ViewportOrtho & vp) {
-                vp.resetTexture(layerCount);
+                vp.resetTexture(layerCount);// textures themselves are created lazily in ViewportOrtho::ensureTexture
             });
-            qDebug() << "tex gen for" << qSetRealNumberPrecision(2) << t.nsecsElapsed()/1e9 << "s";
         }
         recalcTextureOffsets();
+    } else {
+        releaseHiddenTextures();// layer visibility may have changed (dataset load) without the textures being reset
     }
+}
+
+void Viewer::releaseHiddenTextures() {
+    window->forEachOrthoVPDo([](ViewportOrtho & vp) {
+        vp.makeCurrent();// not done in paintGL, a hidden viewport isn’t painted and wouldn’t let go of its textures
+        vp.releaseHiddenTextures();
+    });
 }
 
 void Viewer::loadNodeLUT(const QString & path) {
@@ -1381,6 +1389,9 @@ void Viewer::setLayerVisibility(const std::size_t index, const bool enabled) {
     Segmentation::singleton().enabled = std::count_if(std::begin(Dataset::datasets), std::end(Dataset::datasets), [](const auto & dataset){
         return dataset.loadingEnabled && dataset.isOverlay();
     });
+    if (!enabled) {
+        releaseHiddenTextures();
+    }
     loader_notify();
     emit layerVisibilityChanged(index);
 }

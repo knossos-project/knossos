@@ -100,23 +100,14 @@ void ViewportOrtho::resetTexture(const std::size_t layerCount) {
         elem = true;// can’t use vector init ctor for atomics
     }
     const bool changedLayerCount{layerCount != textures.size()};
-    const bool changedTextureSize{!textures.empty() && state->viewerState->texEdgeLength != textures[0].texHandle.width()};
+    const bool changedTextureSize{!textures.empty() && state->viewerState->texEdgeLength != textures[0].size};
     makeCurrent();
     if (changedLayerCount || changedTextureSize) {
+        // a layer’s pixel buffer and GL texture are only created once it’s rendered (ensureTexture),
+        // hidden layers would otherwise cost 2 × 4 × size² bytes per viewport each
         textures = decltype(textures)(layerCount);
-        constexpr const QColor borderColor{0, 0, 255, 51};
-        QImage image(state->viewerState->texEdgeLength, state->viewerState->texEdgeLength, QImage::Format_RGBA8888);
-        image.fill(borderColor);
         for (auto & tex : textures) {
             tex.size = state->viewerState->texEdgeLength;
-            tex.texData.resize(4 * std::pow(tex.size, 2));
-            if (context() != nullptr) {
-                tex.texHandle.destroy();
-                tex.texHandle.setWrapMode(QOpenGLTexture::ClampToBorder);
-                tex.texHandle.setBorderColor(borderColor);
-                tex.texHandle.setData(image);
-                tex.texHandle.release();
-            }
         }
         if (state->gpuSlicer && viewportType == ViewportType::VIEWPORT_XY) {
             state->viewer->layers.clear();
@@ -130,10 +121,46 @@ void ViewportOrtho::resetTexture(const std::size_t layerCount) {
             }
             makeCurrent();// reset the surface
         }
-        applyTextureFilter();
     }
     for (auto & texture : textures) {
         texture.FOV = 1;
+    }
+}
+
+void ViewportOrtho::ensureTexture(const std::size_t layerId) {
+    auto & tex = textures[layerId];
+    // the arb vp slices into its own buffers (Viewer::vpGenerateTexture, ViewportArb::updateOverlayTexture)
+    if (viewportType != VIEWPORT_ARBITRARY && tex.texData.empty()) {
+        // independent of the handle, Viewer::vpGenerateTexture writes into it unconditionally
+        tex.texData.resize(4 * std::pow(tex.size, 2));
+    }
+    // also called while Viewport3D renders the slice planes, so check the current context instead of the own
+    if (tex.texHandle.isCreated() || QOpenGLContext::currentContext() == nullptr) {
+        return;
+    }
+    constexpr const QColor borderColor{0, 0, 255, 51};
+    QImage image(tex.size, tex.size, QImage::Format_RGBA8888);
+    image.fill(borderColor);
+    tex.texHandle.setWrapMode(QOpenGLTexture::ClampToBorder);
+    tex.texHandle.setBorderColor(borderColor);
+    tex.texHandle.setData(image, QOpenGLTexture::DontGenerateMipMaps);// only level 0 is ever updated and sampled
+    tex.texHandle.release();
+    setTextureFilter(layerId, Dataset::datasets[layerId].renderSettings.textureFilter);
+    resliceNecessary[layerId] = true;
+}
+
+void ViewportOrtho::releaseHiddenTextures() {
+    for (std::size_t layerId{0}; layerId < textures.size() && layerId < Dataset::datasets.size(); ++layerId) {
+        auto & tex = textures[layerId];
+        if (Dataset::datasets[layerId].renderSettings.visible) {
+            continue;
+        }
+        if (tex.texHandle.isCreated()) {
+            tex.texHandle.destroy();// refuses without a valid current context
+        }
+        if (!tex.texHandle.isCreated()) {// keep the buffer as long as the texture could still be rendered into
+            tex.texData = {};
+        }
     }
 }
 

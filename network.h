@@ -2,11 +2,15 @@
 
 #include <QApplication>
 #include <QByteArray>
+#include <QDeadlineTimer>
+#include <QHash>
+#include <QList>
 #include <QJsonObject>
 #include <QNetworkAccessManager>
 #include <QObject>
 #include <QPair>
 #include <QString>
+#include <QUrl>
 #include <QWidget>
 #include <QtCore/QObject>
 #include <QtCore/QtGlobal>
@@ -58,6 +62,13 @@ class Network : public QObject {
     QPair<bool, QByteArray> login(const QUrl& url, const QString& username,
                                   const QString& password);
     QPair<bool, QByteArray> refresh(const QUrl& url);
+    // like refresh, but successful responses are kept for a short time,
+    // so parsing the same dataset config repeatedly doesn’t hit the network again
+    QPair<bool, QByteArray> refreshCached(const QUrl& url);
+    // unexpired cached response – never touches the network
+    QPair<bool, QByteArray> cachedResponse(const QUrl& url);
+    // download all urls that are not cached yet concurrently into the cache
+    void prefetch(const QList<QUrl>& urls);
     QPair<bool, QByteArray> send(const QUrl& url, const QString& method,
                                  const QString& contentTypeHeader, const QByteArray& data);
     std::pair<int, int> checkOnlineMags(const QUrl& url);
@@ -66,4 +77,11 @@ class Network : public QObject {
     void startedNetworkRequest(QNetworkReply& reply);
     void progressChanged(const qint64 value, const qint64 maxValue);
     void finishedNetworkRequest();
+
+  private:
+    struct CachedResponse {
+        QByteArray data;
+        QDeadlineTimer expiry;
+    };
+    QHash<QUrl, CachedResponse> responseCache;
 };

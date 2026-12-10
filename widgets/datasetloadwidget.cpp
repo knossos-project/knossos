@@ -339,7 +339,17 @@ void DatasetLoadWidget::datasetCellChanged(const QModelIndex & topLeft, const QM
 }
 
 void DatasetLoadWidget::updateDatasetInfo(const QUrl & url, const QString & info) try {
-    updateDatasetInfo(Dataset::parse(url, info, segmentationOverlayCheckbox.isChecked()));
+    const bool overlay = segmentationOverlayCheckbox.isChecked();
+    const bool reusable = !lastParse.datasets.empty() && !lastParse.expiry.hasExpired() && lastParse.url == url && lastParse.info == info && lastParse.overlay == overlay;
+    if (!reusable) {
+        lastParse.datasets.clear();// stays empty if parsing throws
+        lastParse.datasets = Dataset::parse(url, info, overlay);
+        lastParse.url = url;
+        lastParse.info = info;
+        lastParse.overlay = overlay;
+        lastParse.expiry = QDeadlineTimer{60 * 1000};// embedded access tokens and remote info files may change
+    }
+    updateDatasetInfo(lastParse.datasets);
 } catch (std::exception &) {
     infoLabel.setText("");
 }
