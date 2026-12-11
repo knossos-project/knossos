@@ -195,8 +195,11 @@ if [ -z "${REMAINING}" ]; then
 fi
 restore_state
 
-# qtdeclarative’s build scripts call `python`, macOS only ships python3
-ln -sf "$(command -v python3)" "${BASEDIR}/bin/python"
+# qtdeclarative’s build scripts call `python`, macOS only ships python3.
+# A wrapper script instead of a symlink: /usr/bin/python3 is an xcrun shim that
+# picks the tool by the name it is called with, so a symlink named python fails.
+printf '#!/bin/sh\nexec python3 "$@"\n' > "${BASEDIR}/bin/python"
+chmod +x "${BASEDIR}/bin/python"
 export PATH=${BASEDIR}/bin:${QT_PREFIX}/bin:$PATH
 
 # sources of the remaining modules
