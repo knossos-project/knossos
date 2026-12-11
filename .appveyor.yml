@@ -1,20 +1,42 @@
 version: '{build} {branch}'
 
-image:
-  - Visual Studio 2022 # Windows Server 2019
-  - Visual Studio 2017 # Windows Server 2016
-  - Visual Studio 2015 # Windows Server 2012 R2
-  - macOS-sonoma   # 14.2.1
-  - macOS-ventura  # 13.6.4
-  - Ubuntu2404
-  - Ubuntu2204
-  - Ubuntu2004
-  - Ubuntu1804
-  - Ubuntu1604
-
+# The jobs run one after another in this order (with one concurrent job, as on the free plan).
+# APPVEYOR_BUILD_WORKER_IMAGE selects the image, JOB selects the configuration in `for:` below.
 environment:
-  MESA_DIST_WIN_VER: 25.1.5
-  QT_OPENGL_DLL: opengl32 # https://github.com/qt/qtbase/commit/6c85067ba51fae169b99538b2ba3a5dd30348227#diff-30d85ae3c18697e52d180edc79bb5eefcb74f970957dc73b3a766541088a5237
+  global:
+    MESA_DIST_WIN_VER: 25.1.5
+    QT_OPENGL_DLL: opengl32 # https://github.com/qt/qtbase/commit/6c85067ba51fae169b99538b2ba3a5dd30348227#diff-30d85ae3c18697e52d180edc79bb5eefcb74f970957dc73b3a766541088a5237
+    GITHUB_TOKEN: # same token as for the GitHub deployment below, used by ci/build_macos_qt5.sh
+      secure: t9BAyR+k93XD/dXN/gaOgApdGKOxb4lvDtpci8pHHxghvSxd/wNGdFFe/N9WqZSr
+  matrix:
+    # Windows and Linux are disabled for now
+    #- APPVEYOR_BUILD_WORKER_IMAGE: Visual Studio 2022 # Windows Server 2019
+    #  JOB: windows
+    #- APPVEYOR_BUILD_WORKER_IMAGE: Visual Studio 2017 # Windows Server 2016
+    #  JOB: windows-test
+    #- APPVEYOR_BUILD_WORKER_IMAGE: Visual Studio 2015 # Windows Server 2012 R2
+    #  JOB: windows-test
+    # Qt for macOS is built from source in up to two steps (~90 minutes in total), the
+    # progress is kept in the GitHub release qt5-macos-build. Once Qt is complete,
+    # these jobs finish right away.
+    - APPVEYOR_BUILD_WORKER_IMAGE: macOS-sonoma   # 14
+      JOB: macos-qt5-1
+    - APPVEYOR_BUILD_WORKER_IMAGE: macOS-sonoma
+      JOB: macos-qt5-2
+    - APPVEYOR_BUILD_WORKER_IMAGE: macOS-sonoma
+      JOB: macos
+    - APPVEYOR_BUILD_WORKER_IMAGE: macOS-ventura  # 13
+      JOB: macos-test
+    #- APPVEYOR_BUILD_WORKER_IMAGE: Ubuntu2404
+    #  JOB: linux
+    #- APPVEYOR_BUILD_WORKER_IMAGE: Ubuntu2204
+    #  JOB: linux-test
+    #- APPVEYOR_BUILD_WORKER_IMAGE: Ubuntu2004
+    #  JOB: linux-test
+    #- APPVEYOR_BUILD_WORKER_IMAGE: Ubuntu1804
+    #  JOB: linux-test
+    #- APPVEYOR_BUILD_WORKER_IMAGE: Ubuntu1604
+    #  JOB: linux-test
 
 init:
   - appveyor version
@@ -30,7 +52,7 @@ for:
 -
   matrix:
     only:
-      - image: Ubuntu2404
+      - JOB: linux
   services:
     - docker
   install:
@@ -42,10 +64,7 @@ for:
 -
   matrix:
     only:
-      - image: Ubuntu2204
-      - image: Ubuntu2004
-      - image: Ubuntu1804
-      - image: Ubuntu1604
+      - JOB: linux-test
   build: off
   before_test:
     - curl --fail -JLO https://github.com/knossos-project/knossos/releases/download/nightly-dev/linux.$APPVEYOR_REPO_BRANCH2-KNOSSOS.nightly.AppImage
@@ -54,25 +73,23 @@ for:
 -
   matrix:
     only:
-      - image: macOS-sonoma
-  install:
-    - brew pin appveyor-build-agent # https://github.com/appveyor/ci/issues/3763#issuecomment-1003168277
-    #- time brew update
-    - time brew upgrade || true # skipped upgrades for pinned packages don’t return cleanly
-    - time brew remove qt6 || true
-    - time brew install boost ninja python qt5 snappy
-    - time python3 -m pip install requests --break-system-packages
-    - time brew install --overwrite cmake # for building from source, brew needs its own cmake, which conflicts with the preinstalled one
-    - time brew tap --force homebrew/core
-    - sed -e 's/depends_on "qt5compat"//' -e 's/"qtbase"/"qt@5"/' -i bak $(brew edit --print-path quazip)
-    # Warning: `brew install` ignores locally edited casks and formulae if HOMEBREW_NO_INSTALL_FROM_API is not set.
-    - time env HOMEBREW_NO_INSTALL_FROM_API=1 brew install -s quazip # build from source (with patched qt5 dependency)
-    - sed -e 's/"qtbase"/"qt@5"/' -e 's/-DBUILD_WITH_QT6=ON/-DBUILD_WITH_QT6=OFF -DBUILD_WITH_QT5=ON -DCMAKE_PREFIX_PATH=\/usr\/local\/opt\/qt@5\//' -i bak "$(brew edit --print-path qtkeychain)"
-    # Warning: `brew install` ignores locally edited casks and formulae if HOMEBREW_NO_INSTALL_FROM_API is not set.
-    - time env HOMEBREW_NO_INSTALL_FROM_API=1 brew install -s qtkeychain # build from source (with patched qt5 dependency)
-    - sh ci/build_macos_PythonQt.sh
+      - JOB: macos-qt5-1
+      - JOB: macos-qt5-2
+  # builds Qt from source if it is not complete yet, see ci/build_macos_qt5.sh
   build_script:
-    - sh ci/build_macos.sh
+    - bash ci/build_macos_qt5.sh
+  test_script:
+    - echo "no tests"
+  deploy: off
+-
+  matrix:
+    only:
+      - JOB: macos
+  # no Homebrew: Qt comes from the macos-qt5 jobs, everything else is built from source
+  install:
+    - bash ci/build_macos_deps.sh
+  build_script:
+    - bash ci/build_macos.sh
   test_script:
     - ../knossos-build/KNOSSOS.app/Contents/MacOS/knossos exit
   artifacts:
@@ -80,7 +97,7 @@ for:
 -
   matrix:
     only:
-      - image: macOS-ventura
+      - JOB: macos-test
   before_test:
     - curl --fail -JLO https://github.com/knossos-project/knossos/releases/download/nightly-dev/macos.$APPVEYOR_REPO_BRANCH2-KNOSSOS.nightly.app.zip
     - unzip -q macos.$APPVEYOR_REPO_BRANCH2-KNOSSOS.nightly.app.zip
@@ -91,7 +108,7 @@ for:
 -
   matrix:
     only:
-      - image: Visual Studio 2022
+      - JOB: windows
   environment:
     MSYSTEM: UCRT64 # MINGW64 is being phased out by MSYS2, packages like qt5-static were removed
   build_script:
@@ -102,8 +119,7 @@ for:
 -
   matrix:
     only:
-      - image: Visual Studio 2017
-      - image: Visual Studio 2015
+      - JOB: windows-test
   build: off
   before_test:
     - curl --fail -JLO https://github.com/knossos-project/knossos/releases/download/nightly-dev/win.%APPVEYOR_REPO_BRANCH2%-KNOSSOS.nightly.exe

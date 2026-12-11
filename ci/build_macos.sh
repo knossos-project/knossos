@@ -1,30 +1,70 @@
 #!/bin/bash
+# Builds KNOSSOS.app on macOS with the dependencies from ci/build_macos_deps.sh
+# and bundles Qt and Python into it.
 set -euxo pipefail
 
-QUAZIP_VERSION=$(brew list --versions quazip | tr ' ' '\n' | tail -1)
+SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=ci/macos_env.sh
+source "${SCRIPT_DIR}/macos_env.sh"
 
-cd ${APPVEYOR_BUILD_FOLDER} && cd ..
+cd "${APPVEYOR_BUILD_FOLDER}" && cd ..
 # Build KNOSSOS
-mkdir knossos-build && cd knossos-build
-time cmake -G Ninja ../knossos -DCMAKE_PREFIX_PATH=/usr/local/opt/qt@5/ -DCMAKE_CXX_FLAGS=-Wno-deprecated-declarations
+mkdir -p knossos-build && cd knossos-build
+time cmake ../knossos "${CMAKE_COMMON[@]}" -DCMAKE_CXX_FLAGS=-Wno-deprecated-declarations
 time ninja
 
 # OS X housekeeping
+rm -rf KNOSSOS.app
 mv knossos.app KNOSSOS.app
-time /usr/local/opt/qt@5/bin/macdeployqt KNOSSOS.app
-cp -v /usr/local/lib/libquazip1-qt5.${QUAZIP_VERSION}.dylib KNOSSOS.app/Contents/Frameworks/libquazip*.dylib
-install_name_tool KNOSSOS.app/Contents/Frameworks/libquazip*.dylib -change /usr/local/opt/qt@5/lib/QtCore.framework/Versions/5/QtCore @executable_path/../Frameworks/QtCore.framework/Versions/5/QtCore
+# -libpath: KNOSSOS only has @executable_path/../Frameworks as rpath, so macdeployqt
+# needs to be told where the @rpath/Qt*.framework libraries come from
+time macdeployqt KNOSSOS.app -libpath="${QT_PREFIX}/lib"
 
-PYTHON_VERSION=$(cd /usr/local/Frameworks/Python.framework/Versions/ && echo * | tr ' ' '\n' | grep -v Current | sort -V | tail -1)
-mkdir -p KNOSSOS.app/Contents/Frameworks/Python.framework/Versions
-cp -r /usr/local/Frameworks/Python.framework/Versions/${PYTHON_VERSION} KNOSSOS.app/Contents/Frameworks/Python.framework/Versions
-install_name_tool KNOSSOS.app/Contents/MacOS/knossos -change /usr/local/opt/python@${PYTHON_VERSION}/Frameworks/Python.framework/Versions/${PYTHON_VERSION}/Python @executable_path/../Frameworks/Python.framework/Versions/${PYTHON_VERSION}/Python
+# Python: bundle the whole framework version (standard library, requests, …)
+FRAMEWORKS=KNOSSOS.app/Contents/Frameworks
+mkdir -p "${FRAMEWORKS}/Python.framework/Versions"
+rm -rf "${FRAMEWORKS}/Python.framework/Versions/${PYTHON_MINOR}" # macdeployqt may have copied parts of it
+time rsync -a --exclude "lib/python${PYTHON_MINOR}/test" "${PYTHON_FRAMEWORK}" "${FRAMEWORKS}/Python.framework/Versions/"
 
-cp -v /usr/local/opt/openssl/lib/lib{ssl,crypto}*.dylib KNOSSOS.app/Contents/Frameworks/
-install_name_tool KNOSSOS.app/Contents/Frameworks/Python.framework/Versions/*/lib/python*/lib-dynload/_ssl.cpython-*-darwin.so -change /usr/local/opt/openssl@3/lib/libssl.3.dylib @executable_path/../Frameworks/libssl.3.dylib
-install_name_tool KNOSSOS.app/Contents/Frameworks/Python.framework/Versions/*/lib/python*/lib-dynload/_ssl.cpython-*-darwin.so -change /usr/local/opt/openssl@3/lib/libcrypto.*.dylib @executable_path/../Frameworks/libcrypto.3.dylib
-install_name_tool KNOSSOS.app/Contents/Frameworks/libssl.3.dylib -change /usr/local/Cellar/openssl@3/*/lib/libcrypto.3.dylib @executable_path/../Frameworks/libcrypto.3.dylib
+# Everything from python.org refers to its libraries with absolute /Library/Frameworks/… paths
+# (KNOSSOS → Python, _ssl → libssl, …). Point all of them into the app bundle via @rpath:
+# KNOSSOS has @executable_path/../Frameworks as rpath, which dyld also uses for libraries
+# loaded by it, and @rpath/… is shorter than the old path, so it always fits into the binary.
+OLD_PREFIX=${PYTHON_FRAMEWORK}/
+NEW_PREFIX=@rpath/Python.framework/Versions/${PYTHON_MINOR}/
+macho_files() { # prints all Mach-O files in the app, one per line
+    find KNOSSOS.app -type f -print0 | while IFS= read -r -d '' f; do
+        if file -b "${f}" | grep -q 'Mach-O'; then echo "${f}"; fi
+    done
+}
+python_refs() { # file → absolute python.org paths it refers to (all architectures, unique)
+    otool -L "$1" | grep -F "${OLD_PREFIX}" | awk '{print $1}' | sort -u || true
+}
+changed=0
+while IFS= read -r file; do
+    args=()
+    while IFS= read -r dep; do
+        [ -n "${dep}" ] && args+=(-change "${dep}" "${NEW_PREFIX}${dep#"${OLD_PREFIX}"}")
+    done < <(python_refs "${file}")
+    id=$(otool -D "${file}" | grep -F "${OLD_PREFIX}" | head -1 || true)
+    if [ -n "${id}" ]; then
+        args+=(-id "${NEW_PREFIX}${id#"${OLD_PREFIX}"}")
+    fi
+    if (( ${#args[@]} )); then
+        chmod u+w "${file}"
+        install_name_tool "${args[@]}" "${file}"
+        codesign --force --sign - "${file}" 2>/dev/null # install_name_tool invalidates signatures
+        changed=$(( changed + 1 ))
+    fi
+done < <(macho_files)
+echo "rewrote Python library references in ${changed} files"
+# check: nothing may refer to the python.org installation any more
+left=0
+while IFS= read -r file; do
+    if [ -n "$(python_refs "${file}")" ]; then echo "!!! ${file} still refers to ${OLD_PREFIX}"; left=1; fi
+done < <(macho_files)
+(( left == 0 ))
 
 # Deployment
-time zip -rq ${APPVEYOR_BUILD_FOLDER}/macos.KNOSSOS.nightly.app.zip KNOSSOS.app
-cp -v ${APPVEYOR_BUILD_FOLDER}/macos.KNOSSOS.nightly.app.zip ${APPVEYOR_BUILD_FOLDER}/macos.${APPVEYOR_REPO_BRANCH2}-KNOSSOS.nightly.app.zip
+time zip -rq "${APPVEYOR_BUILD_FOLDER}/macos.KNOSSOS.nightly.app.zip" KNOSSOS.app
+cp -v "${APPVEYOR_BUILD_FOLDER}/macos.KNOSSOS.nightly.app.zip" "${APPVEYOR_BUILD_FOLDER}/macos.${APPVEYOR_REPO_BRANCH2}-KNOSSOS.nightly.app.zip"
