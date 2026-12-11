@@ -14,7 +14,7 @@ time cmake ../knossos "${CMAKE_COMMON[@]}" -DCMAKE_CXX_FLAGS=-Wno-deprecated-dec
 time ninja
 
 # OS X housekeeping
-rm -rf KNOSSOS.app
+# no `rm -rf KNOSSOS.app` before: the file system is case-insensitive, it would delete knossos.app
 mv knossos.app KNOSSOS.app
 # -libpath: KNOSSOS only has @executable_path/../Frameworks as rpath, so macdeployqt
 # needs to be told where the @rpath/Qt*.framework libraries come from
