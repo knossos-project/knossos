@@ -1,23 +1,82 @@
 #!/bin/bash
-# Installs all build dependencies of KNOSSOS on macOS without Homebrew:
-# Qt from the release qt5-macos-build (built by ci/build_macos_qt5.sh), Python from
-# python.org, and everything else built from source against that Qt.
-set -euxo pipefail
+# Build dependencies of KNOSSOS on macOS, without Homebrew.
+#
+#   build_macos_deps.sh prepare   (job macos-deps)
+#       Builds Python (python.org), Boost (headers), snappy, QuaZip, qtkeychain and
+#       PythonQt against our Qt and uploads them to the GitHub release, unless a
+#       package for exactly this configuration is already there. The package name
+#       contains a hash of this script, ci/macos_env.sh and the PythonQt commit,
+#       so any change there triggers a rebuild.
+#   build_macos_deps.sh install   (job macos)
+#       Downloads Qt and that package and installs them, takes about a minute.
+set -euo pipefail
 
+MODE=${1:?usage: build_macos_deps.sh prepare|install}
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=ci/macos_env.sh
 source "${SCRIPT_DIR}/macos_env.sh"
+REPO=${APPVEYOR_REPO_NAME:-knossos-project/knossos}
+RELEASE_TAG=qt5-macos-build
+GITHUB_TOKEN=${GITHUB_TOKEN:-}
+# shellcheck source=ci/github_release.sh
+source "${SCRIPT_DIR}/github_release.sh"
 
-mkdir -p "${DEPS}/bin" "${DEPS}/include" "${DEPS_SRC}"
+PYTHONQT_URL=https://github.com/knossos-project/PythonQt.git
+PYTHONQT_COMMIT=$(git ls-remote "${PYTHONQT_URL}" refs/heads/new | cut -f1)
+DEPS_KEY=$( (cat "${SCRIPT_DIR}/macos_env.sh" "${SCRIPT_DIR}/build_macos_deps.sh"; echo "${PYTHONQT_COMMIT}") | shasum -a 256 | cut -c1-12)
+DEPS_PREFIX=macos-deps-$(uname -m)-
+DEPS_PACKAGE=${DEPS_PREFIX}${DEPS_KEY}.tar.gz
+PYTHON_PACKAGE=${DEPS_PREFIX}${DEPS_KEY}-python.tar.gz
+echo "dependency package ${DEPS_PACKAGE} (PythonQt ${PYTHONQT_COMMIT})"
+
+mkdir -p "${DEPS_SRC}"
 cd "${DEPS_SRC}"
 
-# ----- Qt -----
-QT5_CHECK_ONLY=1 bash "${SCRIPT_DIR}/build_macos_qt5.sh" # fails with a clear message if Qt is not complete yet
-time curl --fail -sS -L --retry 3 -o qt5.tar.gz "${QT_PACKAGE_URL}"
-mkdir -p "$(dirname "$(dirname "$(dirname "${QT_PREFIX}")")")"
-time tar -C "$(dirname "$(dirname "$(dirname "${QT_PREFIX}")")")" -xzf qt5.tar.gz
-rm qt5.tar.gz
-"${QT_PREFIX}/bin/qmake" -query QT_VERSION
+install_qt() {
+    if ! QT5_CHECK_ONLY=1 bash "${SCRIPT_DIR}/build_macos_qt5.sh"; then
+        return 1
+    fi
+    time curl --fail -sS -L --retry 3 -o qt5.tar.gz "${QT_PACKAGE_URL}"
+    local base
+    base=$(dirname "$(dirname "$(dirname "${QT_PREFIX}")")")
+    mkdir -p "${base}"
+    time tar -C "${base}" -xzf qt5.tar.gz
+    rm qt5.tar.gz
+    "${QT_PREFIX}/bin/qmake" -query QT_VERSION
+}
+
+if [ "${MODE}" = install ]; then
+    install_qt || exit 1
+    if ! asset_exists "${DEPS_PACKAGE}" || ! asset_exists "${PYTHON_PACKAGE}"; then
+        echo "!!! ${DEPS_PACKAGE} is missing, the macos-deps job has to build it first"
+        exit 1
+    fi
+    time download_asset "${DEPS_PACKAGE}" deps.tar.gz
+    time download_asset "${PYTHON_PACKAGE}" python.tar.gz
+    mkdir -p "${DEPS}"
+    time tar -C "${DEPS}" -xzf deps.tar.gz
+    # same location as the python.org installer uses, so all paths match
+    sudo mkdir -p "$(dirname "${PYTHON_FRAMEWORK}")"
+    time sudo tar -C "$(dirname "${PYTHON_FRAMEWORK}")" -xzf python.tar.gz
+    rm deps.tar.gz python.tar.gz
+    "${PYTHON_FRAMEWORK}/bin/python3" -c 'import sys, requests; print(sys.version)'
+    ninja --version
+    exit 0
+fi
+
+[ "${MODE}" = prepare ] || { echo "unknown mode ${MODE}"; exit 1; }
+if asset_exists "${DEPS_PACKAGE}" && asset_exists "${PYTHON_PACKAGE}"; then
+    echo "${DEPS_PACKAGE} is already built, nothing to do"
+    exit 0
+fi
+if ! install_qt; then
+    echo "Qt is not complete yet, the dependencies are built in a later run"
+    exit 0
+fi
+[ -n "${GITHUB_TOKEN}" ] || { echo "!!! GITHUB_TOKEN not set (e.g. pull request build), cannot upload"; exit 1; }
+set -x
+rm -rf "${DEPS}"
+mkdir -p "${DEPS}/bin" "${DEPS}/include"
 
 # ----- Python -----
 time curl --fail -sS -L --retry 3 -o python.pkg "https://www.python.org/ftp/python/${PYTHON_VERSION}/python-${PYTHON_VERSION}-macos11.pkg"
@@ -36,7 +95,6 @@ ninja --version
 # Copying the headers and writing a minimal CMake config is much faster than b2.
 time curl --fail -sS -L --retry 3 -o boost.tar.xz "https://github.com/boostorg/boost/releases/download/boost-${BOOST_VERSION}/boost-${BOOST_VERSION}-b2-nodocs.tar.xz"
 time tar -xf boost.tar.xz "boost-${BOOST_VERSION}/boost"
-rm -rf "${DEPS}/include/boost"
 mv "boost-${BOOST_VERSION}/boost" "${DEPS}/include/"
 rm -rf boost.tar.xz "boost-${BOOST_VERSION}"
 BOOST_CMAKE_DIR=${DEPS}/lib/cmake/Boost-${BOOST_VERSION}
@@ -85,8 +143,22 @@ time build_cmake_project quazip https://github.com/stachenov/quazip.git "v${QUAZ
 time build_cmake_project qtkeychain https://github.com/frankosterfeld/qtkeychain.git "${QTKEYCHAIN_VERSION}" \
     -DBUILD_WITH_QT5=ON -DBUILD_TRANSLATIONS=OFF -DBUILD_TEST_APPLICATION=OFF
 
-# ----- PythonQt (static) -----
-time git clone -q --depth 1 --single-branch --branch new https://github.com/knossos-project/PythonQt.git PythonQt
+# ----- PythonQt (static), exactly the commit the package name was computed from -----
+rm -rf PythonQt PythonQt-build
+git init -q PythonQt
+git -C PythonQt fetch -q --depth 1 "${PYTHONQT_URL}" "${PYTHONQT_COMMIT}"
+git -C PythonQt checkout -q FETCH_HEAD
 cmake -S PythonQt -B PythonQt-build "${CMAKE_COMMON[@]}" -DCMAKE_CXX_FLAGS='-Wno-deprecated-declarations -Wno-register'
 time cmake --build PythonQt-build
 cmake --install PythonQt-build
+
+# ----- pack and upload -----
+time tar -C "${DEPS}" -czf "${DEPS_SRC}/${DEPS_PACKAGE}" .
+time tar -C "$(dirname "${PYTHON_FRAMEWORK}")" -czf "${DEPS_SRC}/${PYTHON_PACKAGE}" "${PYTHON_MINOR}"
+set +x
+id=$(release_id)
+upload_asset "${id}" "${DEPS_SRC}/${PYTHON_PACKAGE}"
+upload_asset "${id}" "${DEPS_SRC}/${DEPS_PACKAGE}"
+# packages of older configurations are not needed any more
+delete_assets "${id}" prefix "${DEPS_PREFIX}" "${DEPS_PREFIX}${DEPS_KEY}"
+echo "uploaded ${DEPS_PACKAGE}"

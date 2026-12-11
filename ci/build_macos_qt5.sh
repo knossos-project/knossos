@@ -38,8 +38,6 @@ TIMES_FILE=${OUTDIR}/${PACKAGE}-build-times.txt
 INSTALL_TARBALL=${OUTDIR}/${PACKAGE}.tar.gz
 DEADLINE=$(( DEADLINE_MINUTES * 60 ))
 QT_URL=https://download.qt.io/archive/qt/${QT_VERSION%.*}/${QT_VERSION}/submodules
-DOWNLOAD_URL=https://github.com/${REPO}/releases/download/${RELEASE_TAG}
-API_URL=https://api.github.com/repos/${REPO}
 
 set -m # background jobs get their own process group, so the watchdog can stop make with all its children
 
@@ -74,46 +72,8 @@ run_until_deadline() {
 }
 
 # ----- GitHub release handling -----
-
-github_api() { # method path [curl args...]
-    local method=$1 path=$2
-    shift 2
-    curl -sS --fail-with-body -X "${method}" \
-        -H "Authorization: Bearer ${GITHUB_TOKEN}" \
-        -H "Accept: application/vnd.github+json" \
-        -H "X-GitHub-Api-Version: 2022-11-28" \
-        "$@" "${path}"
-}
-
-release_id() {
-    local json
-    if json=$(github_api GET "${API_URL}/releases/tags/${RELEASE_TAG}" 2>/dev/null); then
-        python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])' <<< "${json}"
-        return
-    fi
-    echo "creating release ${RELEASE_TAG}" >&2
-    github_api POST "${API_URL}/releases" \
-        -d "{\"tag_name\": \"${RELEASE_TAG}\", \"name\": \"Qt ${QT_VERSION} for macOS (CI build in progress)\", \"prerelease\": true, \"body\": \"Built by ci/build_macos_qt5.sh, possibly over several CI runs. See the state file for progress.\"}" \
-        | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])'
-}
-
-upload_asset() { # release_id file
-    local id=$1 file=$2 name old
-    name=$(basename "$2")
-    # replace an existing asset of the same name
-    old=$(github_api GET "${API_URL}/releases/${id}/assets?per_page=100" \
-        | python3 -c 'import json,sys; print(" ".join(str(a["id"]) for a in json.load(sys.stdin) if a["name"] == sys.argv[1]))' "${name}")
-    for asset in ${old}; do
-        github_api DELETE "${API_URL}/releases/assets/${asset}" >/dev/null
-    done
-    echo "uploading ${name} ($(du -h "${file}" | cut -f1))"
-    github_api POST "https://uploads.github.com/repos/${REPO}/releases/${id}/assets?name=${name}" \
-        -H "Content-Type: application/octet-stream" -T "${file}" >/dev/null
-}
-
-download_asset() { # name destination
-    curl -sS --fail -L --retry 3 -o "$2" "${DOWNLOAD_URL}/$1"
-}
+# shellcheck source=ci/github_release.sh
+source "$(cd "$(dirname "$0")" && pwd)/github_release.sh"
 
 # ----- state -----
 

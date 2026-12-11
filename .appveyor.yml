@@ -18,11 +18,14 @@ environment:
     #  JOB: windows-test
     # Qt for macOS is built from source in up to two steps (~90 minutes in total), the
     # progress is kept in the GitHub release qt5-macos-build. Once Qt is complete,
-    # these jobs finish right away.
+    # these jobs finish right away. The same goes for macos-deps.
     - APPVEYOR_BUILD_WORKER_IMAGE: macOS-sonoma   # 14
       JOB: macos-qt5-1
     - APPVEYOR_BUILD_WORKER_IMAGE: macOS-sonoma
       JOB: macos-qt5-2
+    # the other dependencies (PythonQt, …), only rebuilt when their configuration changes
+    - APPVEYOR_BUILD_WORKER_IMAGE: macOS-sonoma
+      JOB: macos-deps
     - APPVEYOR_BUILD_WORKER_IMAGE: macOS-sonoma
       JOB: macos
     - APPVEYOR_BUILD_WORKER_IMAGE: macOS-ventura  # 13
@@ -84,10 +87,20 @@ for:
 -
   matrix:
     only:
+      - JOB: macos-deps
+  # builds the other dependencies if there is no package for the current configuration yet
+  build_script:
+    - bash ci/build_macos_deps.sh prepare
+  test_script:
+    - echo "no tests"
+  deploy: off
+-
+  matrix:
+    only:
       - JOB: macos
-  # no Homebrew: Qt comes from the macos-qt5 jobs, everything else is built from source
+  # no Homebrew: Qt and the other dependencies come from the jobs above
   install:
-    - bash ci/build_macos_deps.sh
+    - bash ci/build_macos_deps.sh install
   build_script:
     - bash ci/build_macos.sh
   test_script:
