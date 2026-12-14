@@ -2,18 +2,23 @@
 # Build the Qt 5 modules KNOSSOS and PythonQt (QtAll) need, without Homebrew,
 # and package them as a relocatable tarball.
 #
-# The build is resumable across several CI runs: progress is stored as assets of
-# a GitHub release (tag ${RELEASE_TAG}):
+# The build is resumable across several CI runs: progress is kept as assets of
+# the GitHub release ${RELEASE_TAG}:
 #   <package>-state.txt        which modules are done
 #   <package>.tar.gz           the Qt installation with all finished modules
 #   <package>-build-times.txt  timings of all runs
-# Each run downloads that state, skips finished modules and builds the next ones.
-# Only finished modules are uploaded: a module that is not done before the
-# deadline starts from scratch in the next run, so every single module has to
-# fit into one run. Once everything is built, <package>.tar.gz is the finished Qt.
+# Each run downloads them (public, no token), skips finished modules and builds the
+# next ones. The script itself uploads nothing: it puts the new files into
+# APPVEYOR_BUILD_FOLDER, and the job’s artifacts + GitHub deployment upload them
+# (see .appveyor.yml), so the token stays with AppVeyor.
+# Only finished modules are packed: a module that is not done before the deadline
+# starts from scratch in the next run, so every single module has to fit into one
+# run. Once everything is built, <package>.tar.gz is the finished Qt.
+# The package also contains its own module list (${MODULES_FILE_NAME}), which is
+# what counts when continuing, in case the uploads of a run were incomplete.
 #
-# Exit status: 0 when the run made progress or stopped in time and saved it (so
-# several of these jobs can run one after another), 1 on real errors.
+# Exit status: 0 when the run made progress or stopped in time (the deployment
+# only runs for successful jobs), 1 on real errors.
 # With QT5_CHECK_ONLY=1 it only checks whether Qt is complete (0) or not (1).
 set -uo pipefail
 
@@ -26,16 +31,18 @@ JOBS=${JOBS:-$(( $(sysctl -n hw.ncpu) + 1 ))}
 RELEASE_TAG=${RELEASE_TAG:-qt5-macos-build}
 REPO=${APPVEYOR_REPO_NAME:-knossos-project/knossos}
 QT5_CHECK_ONLY=${QT5_CHECK_ONLY:-0}
-GITHUB_TOKEN=${GITHUB_TOKEN:-}
 
 BASEDIR=$HOME/qt5-build
 QT_PREFIX=${BASEDIR}/Qt/${QT_VERSION}/clang_64
 WORKDIR=${BASEDIR}/src
 OUTDIR=${APPVEYOR_BUILD_FOLDER:-$PWD}
 PACKAGE=qt-${QT_VERSION}-macos-$(uname -m)
-STATE_FILE=${OUTDIR}/${PACKAGE}-state.txt
-TIMES_FILE=${OUTDIR}/${PACKAGE}-build-times.txt
-INSTALL_TARBALL=${OUTDIR}/${PACKAGE}.tar.gz
+# working copies; finish() puts the results into OUTDIR for the artifacts
+STATE_FILE=${WORKDIR}/${PACKAGE}-state.txt
+TIMES_FILE=${WORKDIR}/${PACKAGE}-build-times.txt
+INSTALL_TARBALL=${WORKDIR}/${PACKAGE}.tar.gz
+MODULES_FILE_NAME=.knossos-ci-modules
+MODULES_FILE=${QT_PREFIX}/${MODULES_FILE_NAME}
 DEADLINE=$(( DEADLINE_MINUTES * 60 ))
 QT_URL=https://download.qt.io/archive/qt/${QT_VERSION%.*}/${QT_VERSION}/submodules
 
@@ -71,7 +78,7 @@ run_until_deadline() {
     wait ${pid}
 }
 
-# ----- GitHub release handling -----
+# ----- GitHub release (downloads only) -----
 # shellcheck source=ci/github_release.sh
 source "$(cd "$(dirname "$0")" && pwd)/github_release.sh"
 
@@ -98,40 +105,47 @@ read_state() {
 }
 
 restore_state() {
-    if [ -n "${DONE_MODULES}" ]; then
-        echo "restoring finished modules: ${DONE_MODULES}"
-        download_asset "${PACKAGE}.tar.gz" "${INSTALL_TARBALL}" || { echo "missing ${PACKAGE}.tar.gz"; exit 1; }
-        tar -C "${BASEDIR}" -xzf "${INSTALL_TARBALL}" || exit 1
+    if [ -z "${DONE_MODULES}" ]; then
+        return
     fi
+    if ! download_asset "${PACKAGE}.tar.gz" "${INSTALL_TARBALL}"; then
+        echo "!!! ${PACKAGE}.tar.gz is missing although the state lists ${DONE_MODULES}, starting from scratch"
+        DONE_MODULES=""
+        return
+    fi
+    tar -C "${BASEDIR}" -xzf "${INSTALL_TARBALL}" || exit 1
+    rm "${INSTALL_TARBALL}"
+    # the package knows what it contains; this wins over the state file
+    # (packages from before the module list existed: trust the state file)
+    if [ ! -f "${MODULES_FILE}" ]; then
+        echo "restored finished modules: ${DONE_MODULES} (package without module list)"
+        return
+    fi
+    local packed
+    packed=$(cat "${MODULES_FILE}")
+    if [ "${packed}" != "${DONE_MODULES}" ]; then
+        echo "!!! state file lists '${DONE_MODULES}', the package contains '${packed}', using the package"
+        DONE_MODULES=${packed}
+    fi
+    echo "restored finished modules: ${DONE_MODULES:-none}"
 }
 
-# packs and uploads the current state, then exits
+# puts the results into OUTDIR (picked up as artifacts and deployed to the release), then exits
 finish() { # exit_status note
-    local status=$1 note=$2 id
+    local status=$1 note=$2
     log_time "run total" "$(fmt ${SECONDS}) (${note})"
     write_state
 
-    if [ "${DONE_MODULES}" != "${DONE_AT_START}" ]; then
-        # gzip -1: packing time counts against the job time limit
-        tar -C "${BASEDIR}" -cf - Qt | gzip -1 > "${INSTALL_TARBALL}"
-    fi
-
-    if [ -z "${GITHUB_TOKEN}" ]; then
-        echo "!!! GITHUB_TOKEN not set (e.g. pull request build), progress is not saved"
-    elif id=$(release_id); then
-        local ok=1
-        if [ "${DONE_MODULES}" != "${DONE_AT_START}" ]; then upload_asset "${id}" "${INSTALL_TARBALL}" || ok=0; fi
-        upload_asset "${id}" "${TIMES_FILE}" || ok=0
-        # state last, so it never points to assets that failed to upload
-        if (( ok )); then upload_asset "${id}" "${STATE_FILE}" || ok=0; fi
-        (( ok )) || { echo "!!! upload failed, progress of this run is lost"; status=1; }
+    if [ "${status}" = 0 ]; then
+        if [ "${DONE_MODULES}" != "${DONE_AT_START}" ]; then
+            echo "${DONE_MODULES}" > "${MODULES_FILE}"
+            # gzip -1: packing time counts against the job time limit
+            tar -C "${BASEDIR}" -cf - Qt | gzip -1 > "${OUTDIR}/${PACKAGE}.tar.gz"
+            ls -lh "${OUTDIR}/${PACKAGE}.tar.gz"
+        fi
+        cp "${STATE_FILE}" "${TIMES_FILE}" "${OUTDIR}/"
     else
-        echo "!!! could not access or create release ${RELEASE_TAG}"
-        status=1
-    fi
-
-    if command -v appveyor >/dev/null; then
-        appveyor PushArtifact "${TIMES_FILE}" || true
+        echo "!!! failed, nothing is uploaded"
     fi
     echo "===== timings ====="
     cat "${TIMES_FILE}"
@@ -146,14 +160,28 @@ echo "Qt ${QT_VERSION}, modules: ${QT_MODULES}, ${JOBS} make jobs, deadline ${DE
 sw_vers
 xcodebuild -version || true
 
+remaining_modules() {
+    local module result=""
+    for module in ${QT_MODULES}; do
+        contains "${DONE_MODULES}" "${module}" || result="${result} ${module}"
+    done
+    echo "${result}"
+}
+
 read_state
-DONE_AT_START=${DONE_MODULES}
 log_time "run start" "$(date -u '+%Y-%m-%d %H:%M UTC') done: ${DONE_MODULES:-none}"
 
-REMAINING=""
-for module in ${QT_MODULES}; do
-    contains "${DONE_MODULES}" "${module}" || REMAINING="${REMAINING} ${module}"
-done
+REMAINING=$(remaining_modules)
+if [ -z "${REMAINING}" ] && [ "${QT5_CHECK_ONLY}" != 1 ]; then
+    # The deployment uploads state and package in no particular order: make sure the
+    # package really contains everything (reads only its module list, nothing is extracted).
+    PACKED=$(curl -sS --fail -L --retry 3 "${DOWNLOAD_URL}/${PACKAGE}.tar.gz" \
+        | tar -xzOf - "Qt/${QT_VERSION}/clang_64/${MODULES_FILE_NAME}" 2>/dev/null) || PACKED=""
+    if [ -n "${PACKED}" ] && [ "${PACKED}" != "${DONE_MODULES}" ]; then
+        echo "!!! the state lists '${DONE_MODULES}', but the package contains '${PACKED}', continuing the build"
+        REMAINING=" (package differs)"
+    fi
+fi
 if [ -z "${REMAINING}" ]; then
     echo "all modules are already built: ${DOWNLOAD_URL}/${PACKAGE}.tar.gz"
     exit 0
@@ -164,6 +192,8 @@ if [ "${QT5_CHECK_ONLY}" = 1 ]; then
     exit 1
 fi
 restore_state
+DONE_AT_START=${DONE_MODULES}
+REMAINING=$(remaining_modules)
 
 # qtdeclarative’s build scripts call `python`, macOS only ships python3.
 # A wrapper script instead of a symlink: /usr/bin/python3 is an xcrun shim that

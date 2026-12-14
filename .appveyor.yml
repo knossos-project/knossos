@@ -6,8 +6,6 @@ environment:
   global:
     MESA_DIST_WIN_VER: 25.1.5
     QT_OPENGL_DLL: opengl32 # https://github.com/qt/qtbase/commit/6c85067ba51fae169b99538b2ba3a5dd30348227#diff-30d85ae3c18697e52d180edc79bb5eefcb74f970957dc73b3a766541088a5237
-    GITHUB_TOKEN: # same token as for the GitHub deployment below, used by ci/build_macos_qt5.sh
-      secure: t9BAyR+k93XD/dXN/gaOgApdGKOxb4lvDtpci8pHHxghvSxd/wNGdFFe/N9WqZSr
   matrix:
     - APPVEYOR_BUILD_WORKER_IMAGE: Visual Studio 2022 # Windows Server 2019
       JOB: windows
@@ -82,7 +80,20 @@ for:
     - bash ci/build_macos_qt5.sh
   test_script:
     - echo "no tests"
-  deploy: off
+  # the scripts upload nothing themselves, this deployment puts their results into the
+  # release qt5-macos-build (only for successful jobs, not for pull requests)
+  artifacts:
+    - path: 'qt-*'
+  deploy:
+    - provider: GitHub
+      tag: qt5-macos-build
+      release: macOS build dependencies (CI)
+      description: Qt and other dependencies for the macOS build, built by ci/build_macos_qt5.sh and ci/build_macos_deps.sh.
+      auth_token:
+        secure: t9BAyR+k93XD/dXN/gaOgApdGKOxb4lvDtpci8pHHxghvSxd/wNGdFFe/N9WqZSr
+      artifact: /qt-.*/
+      prerelease: true
+      force_update: true
 -
   matrix:
     only:
@@ -92,7 +103,20 @@ for:
     - bash ci/build_macos_deps.sh prepare
   test_script:
     - echo "no tests"
-  deploy: off
+  # the scripts upload nothing themselves, this deployment puts their results into the
+  # release qt5-macos-build (only for successful jobs, not for pull requests)
+  artifacts:
+    - path: 'macos-deps-*'
+  deploy:
+    - provider: GitHub
+      tag: qt5-macos-build
+      release: macOS build dependencies (CI)
+      description: Qt and other dependencies for the macOS build, built by ci/build_macos_qt5.sh and ci/build_macos_deps.sh.
+      auth_token:
+        secure: t9BAyR+k93XD/dXN/gaOgApdGKOxb4lvDtpci8pHHxghvSxd/wNGdFFe/N9WqZSr
+      artifact: /macos-deps-.*/
+      prerelease: true
+      force_update: true
 -
   matrix:
     only:

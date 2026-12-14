@@ -3,10 +3,13 @@
 #
 #   build_macos_deps.sh prepare   (job macos-deps)
 #       Builds Python (python.org), Boost (headers), snappy, QuaZip, qtkeychain and
-#       PythonQt against our Qt and uploads them to the GitHub release, unless a
-#       package for exactly this configuration is already there. The package name
-#       contains a hash of this script, ci/macos_env.sh and the PythonQt commit,
-#       so any change there triggers a rebuild.
+#       PythonQt against our Qt and packs them into APPVEYOR_BUILD_FOLDER, unless a
+#       package for exactly this configuration is already in the GitHub release.
+#       The job’s artifacts + GitHub deployment upload them (see .appveyor.yml), this
+#       script needs no token. The package name contains a hash of this script,
+#       ci/macos_env.sh and the PythonQt commit, so any change there triggers a rebuild.
+#       Packages of older configurations stay in the release; delete them by hand if
+#       they get in the way.
 #   build_macos_deps.sh install   (job macos)
 #       Downloads Qt and that package and installs them, takes about a minute.
 set -euo pipefail
@@ -17,7 +20,6 @@ SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 source "${SCRIPT_DIR}/macos_env.sh"
 REPO=${APPVEYOR_REPO_NAME:-knossos-project/knossos}
 RELEASE_TAG=qt5-macos-build
-GITHUB_TOKEN=${GITHUB_TOKEN:-}
 # shellcheck source=ci/github_release.sh
 source "${SCRIPT_DIR}/github_release.sh"
 
@@ -73,7 +75,6 @@ if ! install_qt; then
     echo "Qt is not complete yet, the dependencies are built in a later run"
     exit 0
 fi
-[ -n "${GITHUB_TOKEN}" ] || { echo "!!! GITHUB_TOKEN not set (e.g. pull request build), cannot upload"; exit 1; }
 set -x
 rm -rf "${DEPS}"
 mkdir -p "${DEPS}/bin" "${DEPS}/include"
@@ -152,13 +153,8 @@ cmake -S PythonQt -B PythonQt-build "${CMAKE_COMMON[@]}" -DCMAKE_CXX_FLAGS='-Wno
 time cmake --build PythonQt-build
 cmake --install PythonQt-build
 
-# ----- pack and upload -----
-time tar -C "${DEPS}" -czf "${DEPS_SRC}/${DEPS_PACKAGE}" .
-time tar -C "$(dirname "${PYTHON_FRAMEWORK}")" -czf "${DEPS_SRC}/${PYTHON_PACKAGE}" "${PYTHON_MINOR}"
-set +x
-id=$(release_id)
-upload_asset "${id}" "${DEPS_SRC}/${PYTHON_PACKAGE}"
-upload_asset "${id}" "${DEPS_SRC}/${DEPS_PACKAGE}"
-# packages of older configurations are not needed any more
-delete_assets "${id}" prefix "${DEPS_PREFIX}" "${DEPS_PREFIX}${DEPS_KEY}"
-echo "uploaded ${DEPS_PACKAGE}"
+# ----- pack, the deployment uploads them -----
+OUTDIR=${APPVEYOR_BUILD_FOLDER:-$PWD}
+time tar -C "${DEPS}" -czf "${OUTDIR}/${DEPS_PACKAGE}" .
+time tar -C "$(dirname "${PYTHON_FRAMEWORK}")" -czf "${OUTDIR}/${PYTHON_PACKAGE}" "${PYTHON_MINOR}"
+ls -lh "${OUTDIR}/${DEPS_PREFIX}"*
