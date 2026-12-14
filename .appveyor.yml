@@ -9,13 +9,12 @@ environment:
     GITHUB_TOKEN: # same token as for the GitHub deployment below, used by ci/build_macos_qt5.sh
       secure: t9BAyR+k93XD/dXN/gaOgApdGKOxb4lvDtpci8pHHxghvSxd/wNGdFFe/N9WqZSr
   matrix:
-    # Windows and Linux are disabled for now
-    #- APPVEYOR_BUILD_WORKER_IMAGE: Visual Studio 2022 # Windows Server 2019
-    #  JOB: windows
-    #- APPVEYOR_BUILD_WORKER_IMAGE: Visual Studio 2017 # Windows Server 2016
-    #  JOB: windows-test
-    #- APPVEYOR_BUILD_WORKER_IMAGE: Visual Studio 2015 # Windows Server 2012 R2
-    #  JOB: windows-test
+    - APPVEYOR_BUILD_WORKER_IMAGE: Visual Studio 2022 # Windows Server 2019
+      JOB: windows
+    - APPVEYOR_BUILD_WORKER_IMAGE: Visual Studio 2017 # Windows Server 2016
+      JOB: windows-test
+    - APPVEYOR_BUILD_WORKER_IMAGE: Visual Studio 2015 # Windows Server 2012 R2
+      JOB: windows-test
     # Qt for macOS is built from source in up to two steps (~90 minutes in total), the
     # progress is kept in the GitHub release qt5-macos-build. Once Qt is complete,
     # these jobs finish right away. The same goes for macos-deps.
@@ -30,16 +29,16 @@ environment:
       JOB: macos
     - APPVEYOR_BUILD_WORKER_IMAGE: macOS-ventura  # 13
       JOB: macos-test
-    #- APPVEYOR_BUILD_WORKER_IMAGE: Ubuntu2404
-    #  JOB: linux
-    #- APPVEYOR_BUILD_WORKER_IMAGE: Ubuntu2204
-    #  JOB: linux-test
-    #- APPVEYOR_BUILD_WORKER_IMAGE: Ubuntu2004
-    #  JOB: linux-test
-    #- APPVEYOR_BUILD_WORKER_IMAGE: Ubuntu1804
-    #  JOB: linux-test
-    #- APPVEYOR_BUILD_WORKER_IMAGE: Ubuntu1604
-    #  JOB: linux-test
+    - APPVEYOR_BUILD_WORKER_IMAGE: Ubuntu2404
+      JOB: linux
+    - APPVEYOR_BUILD_WORKER_IMAGE: Ubuntu2204
+      JOB: linux-test
+    - APPVEYOR_BUILD_WORKER_IMAGE: Ubuntu2004
+      JOB: linux-test
+    - APPVEYOR_BUILD_WORKER_IMAGE: Ubuntu1804
+      JOB: linux-test
+    - APPVEYOR_BUILD_WORKER_IMAGE: Ubuntu1604
+      JOB: linux-test
 
 init:
   - appveyor version
